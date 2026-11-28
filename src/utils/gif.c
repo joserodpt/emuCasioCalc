@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "host.h"
+
 #define MAX_COLORS 255 /* per frame: the 256th index is the transparent one */
 #define HASH_SIZE  8192 /* LZW table (4096 codes at most), open addressing */
 
@@ -47,7 +49,7 @@ GifWriter *gif_open(const char *path, int w, int h, int scale)
     GifWriter *g = calloc(1, sizeof *g);
     if (!g)
         return NULL;
-    g->f = fopen(path, "wb");
+    g->f = host_fopen(path, "wb");
     g->prev = malloc((size_t)w * (size_t)h * sizeof *g->prev);
     g->indices = malloc((size_t)w * (size_t)scale * (size_t)h * (size_t)scale);
     g->count = calloc(65536, sizeof *g->count);
@@ -92,9 +94,13 @@ typedef struct {
 
 static int sort_axis;
 
+/* Ties go by the colour itself: qsort leaves their order open, and a
+ * recording should be the same file on every system. */
 static int by_axis(const void *a, const void *b)
 {
-    return component(((const Color *)a)->c, sort_axis) - component(((const Color *)b)->c, sort_axis);
+    int ca = ((const Color *)a)->c, cb = ((const Color *)b)->c;
+    int d = component(ca, sort_axis) - component(cb, sort_axis);
+    return d ? d : ca - cb;
 }
 
 static Box make_box(const Color *colors, int start, int end)

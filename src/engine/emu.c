@@ -3,9 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <time.h>
 
+#include "host.h"
 #include "keys.h"
 #include "platform.h"
 #include "syscalls.h"
@@ -125,14 +125,12 @@ const uint8_t *emu_device_id(void)
 {
     if (!device_id_set) {
         uint8_t id[DEVICE_ID_SIZE];
-        FILE *f = fopen("/dev/urandom", "rb");
-        size_t n = f ? fread(id, 1, sizeof id, f) : 0;
-        if (f)
-            fclose(f);
-        uint64_t x = (uint64_t)time(NULL) ^ (uint64_t)clock() << 32;
-        for (size_t i = n; i < sizeof id; i++) { /* no /dev/urandom */
-            x = x * 6364136223846793005u + 1442695040888963407u;
-            id[i] = (uint8_t)(x >> 56);
+        if (!host_random(id, sizeof id)) { /* no random generator */
+            uint64_t x = (uint64_t)time(NULL) ^ (uint64_t)clock() << 32;
+            for (size_t i = 0; i < sizeof id; i++) {
+                x = x * 6364136223846793005u + 1442695040888963407u;
+                id[i] = (uint8_t)(x >> 56);
+            }
         }
         emu_set_device_id(id);
     }
@@ -317,7 +315,7 @@ bool emu_parse_script(Emu *emu, const char *text)
     if (!emu->shot_scale)
         emu->shot_scale = 2;
     while (next_token(&text, tok, sizeof tok)) {
-        if (!strcasecmp(tok, "wait")) {
+        if (!host_strcasecmp(tok, "wait")) {
             long ms = next_token(&text, arg, sizeof arg) ? parse_ms(arg) : -1;
             if (ms < 0) {
                 fprintf(stderr, "script: wait needs a time (500, 500ms, 2s)\n");
@@ -325,7 +323,7 @@ bool emu_parse_script(Emu *emu, const char *text)
             }
             if (!add_step(emu, (ScriptStep){.kind = STEP_WAIT, .ms = (uint32_t)ms}))
                 return false;
-        } else if (!strcasecmp(tok, "shot")) {
+        } else if (!host_strcasecmp(tok, "shot")) {
             if (!next_token(&text, arg, sizeof arg)) {
                 fprintf(stderr, "script: shot needs a file name\n");
                 return false;
@@ -340,7 +338,7 @@ bool emu_parse_script(Emu *emu, const char *text)
                                              .scale = emu->shot_scale}))
                 return false;
             emu->script_paths_len += (int)n;
-        } else if (!strcasecmp(tok, "scale")) {
+        } else if (!host_strcasecmp(tok, "scale")) {
             int v = next_token(&text, arg, sizeof arg) ? atoi(arg) : 0;
             if (v < 1 || v > 8) {
                 fprintf(stderr, "script: scale is 1 to 8\n");

@@ -6,6 +6,15 @@
 
 #include "mem.h"
 
+/* Makes the compiler check a printf-like function's arguments. */
+#if defined(__MINGW32__) && !defined(__clang__) /* its printf is the C99 one, not msvcrt's */
+#define PRINTF_FORMAT(fmt, args) __attribute__((format(gnu_printf, fmt, args)))
+#elif defined(__GNUC__)
+#define PRINTF_FORMAT(fmt, args) __attribute__((format(printf, fmt, args)))
+#else
+#define PRINTF_FORMAT(fmt, args)
+#endif
+
 /* SR bits (SH4AL-DSP). */
 #define SR_T      0x00000001u
 #define SR_S      0x00000002u
@@ -104,7 +113,7 @@ bool cpu_call(Cpu *cpu, uint32_t fn, uint64_t max_cycles);
 void cpu_set_sr(Cpu *cpu, uint32_t sr);
 /* Prints an error line to stderr and keeps it in cpu->error (the last few
  * lines are kept, newline-separated). */
-void cpu_report(Cpu *cpu, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void cpu_report(Cpu *cpu, const char *fmt, ...) PRINTF_FORMAT(2, 3);
 
 /* Updates the pending interrupt request. */
 void cpu_set_irq(Cpu *cpu, int level, uint32_t code);

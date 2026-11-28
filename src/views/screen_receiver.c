@@ -60,6 +60,10 @@ static uint16_t panel[PANEL_WIDTH * PANEL_HEIGHT];
 static char note[300];           /* for the menu bar: waiting, connected... */
 static char ended_why[600];      /* why the thread gave up, for the window */
 static bool was_paused;
+
+/* The calculator's side, from here to the window's: Linux only so far. */
+#ifdef __linux__
+
 static Uint32 wake_event;        /* pushed with each frame, to wake the window */
 static unsigned frames;          /* in this connection */
 static char told[sizeof note];   /* the last note, not repeated */
@@ -81,7 +85,7 @@ static void wake(void)
 }
 
 /* A message for the menu bar, unless it is the one shown last. */
-static void tell(const char *msg)
+static void post_note(const char *msg)
 {
     if (!strcmp(msg, told))
         return;
@@ -148,7 +152,7 @@ static void decode(const uint8_t *f, int w, int h, const char ff[4])
     SDL_SetAtomicInt(&frame_new, 1);
     wake();
     if (frames++ == 0)
-        tell("Showing the calculator's screen");
+        post_note("Showing the calculator's screen");
 }
 
 /*---------------------------------------------------------------------------
@@ -265,8 +269,6 @@ static Parsed parse_fxlink(const uint8_t *s, size_t n, size_t *len)
 /*---------------------------------------------------------------------------
  * USB (Linux)
  *-------------------------------------------------------------------------*/
-
-#ifdef __linux__
 
 typedef enum { LINK_NONE, LINK_OHP, LINK_FXLINK } Link;
 
@@ -464,7 +466,7 @@ static bool stream_use(Dev *dev, Link link)
                 LOG("acknowledging failed: %s", strerror(errno));
                 return false;
             }
-            tell("Calculator connected: waiting for its screen");
+            post_note("Calculator connected: waiting for its screen");
         }
         at += len;
     }
@@ -505,7 +507,7 @@ static void stream_ohp(Dev *dev)
 static void stream_fxlink(Dev *dev)
 {
     static uint8_t chunk[FXLINK_CHUNK];
-    tell("gint add-in connected: waiting for its screen (usb_fxlink_videocapture)");
+    post_note("gint add-in connected: waiting for its screen (usb_fxlink_videocapture)");
     while (!SDL_GetAtomicInt(&stop)) {
         int n = bulk(dev, dev->ep_in, chunk, sizeof chunk, READ_TIMEOUT);
         if (n < 0 && errno == ETIMEDOUT)
@@ -527,11 +529,11 @@ static Outcome connect_once(void)
     char dir[400], ifdir[512], dev_path[64], v[16];
     unsigned pid = 0;
     if (!find_device(dir, sizeof dir, &pid)) {
-        tell("Waiting for the calculator: Screen Receiver mode, or a gint add-in with USB open");
+        post_note("Waiting for the calculator: Screen Receiver mode, or a gint add-in with USB open");
         return AGAIN;
     }
     if (pid == USB_FLASH_PID) {
-        tell("The calculator is in USB Flash mode: plug it in again and choose Screen Receiver");
+        post_note("The calculator is in USB Flash mode: plug it in again and choose Screen Receiver");
         return AGAIN;
     }
     Dev dev = {.fd = -1};
@@ -539,7 +541,7 @@ static Outcome connect_once(void)
     if (link == LINK_NONE || !find_endpoints(ifdir, &dev)) {
         char msg[100];
         snprintf(msg, sizeof msg, "The calculator (07cf:%04x) isn't sending its screen", pid);
-        tell(msg);
+        post_note(msg);
         return AGAIN;
     }
     if (!read_sys(dir, "busnum", v, sizeof v))

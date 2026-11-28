@@ -9,14 +9,12 @@
  * in memory here); the alpha variables A-Z, r and theta are 12-byte BCD
  * values kept in the item @REV2/ALPHAMEM, all zero at first.
  */
-#include <dirent.h>
 #include <errno.h>
-#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
+#include "host.h"
 #include "syscalls_impl.h"
 
 #define MCS_FAIL 1
@@ -43,11 +41,17 @@ static void safe_name(Emu *emu, uint32_t addr, char *out, size_t cap)
     if (!n && cap > 1)
         out[n++] = '_';
     out[n] = '\0';
+    /* a name the host reserves (Windows: CON, NUL...) gets a '~' in front,
+     * which no item name has (sc_mcs_get_open_item takes it off) */
+    if (!host_safe_name(out) && n + 1 < cap) {
+        memmove(out + 1, out, n + 1);
+        out[0] = '~';
+    }
 }
 
 static bool make_dir(const char *path)
 {
-    return mkdir(path, 0755) == 0 || errno == EEXIST;
+    return host_mkdir(path) || errno == EEXIST;
 }
 
 /* Builds the item's path; creates its directory if create is set. */
@@ -102,7 +106,7 @@ SC(sc_mcs_put_var2)
     if (!item_path(emu, a[0], a[1], path, sizeof path, true))
         return MCS_FAIL;
     uint8_t *buf = copy_in(emu, a[3], a[2]);
-    FILE *f = fopen(path, "wb");
+    FILE *f = host_fopen(path, "wb");
     bool ok = buf && f && fwrite(buf, 1, a[2], f) == a[2];
     if (f)
         ok = fclose(f) == 0 && ok;
@@ -117,9 +121,9 @@ SC(sc_mcs_ovw_dat2)
     char path[600];
     if (!item_path(emu, a[0], a[1], path, sizeof path, true))
         return MCS_FAIL;
-    FILE *f = fopen(path, "r+b");
+    FILE *f = host_fopen(path, "r+b");
     if (!f)
-        f = fopen(path, "w+b");
+        f = host_fopen(path, "w+b");
     uint8_t *buf = copy_in(emu, a[3], a[2]);
     bool ok = buf && f && fseek(f, (long)a[4], SEEK_SET) == 0 && fwrite(buf, 1, a[2], f) == a[2];
     if (f)
@@ -133,7 +137,7 @@ SC(sc_mcs_del_var2)
     char path[600];
     if (!item_path(emu, a[0], a[1], path, sizeof path, false))
         return MCS_FAIL;
-    return remove(path) == 0 ? 0 : MCS_FAIL;
+    return host_remove(path) ? 0 : MCS_FAIL;
 }
 
 /* MCSGetDlen2(dir, item, int *data_len): size of an item; also selects it
@@ -141,12 +145,12 @@ SC(sc_mcs_del_var2)
 SC(sc_mcs_get_dlen2)
 {
     char path[600];
-    struct stat st;
+    HostStat st;
     emu->mcs_path[0] = '\0';
-    if (!item_path(emu, a[0], a[1], path, sizeof path, false) || stat(path, &st) != 0)
+    if (!item_path(emu, a[0], a[1], path, sizeof path, false) || !host_stat(path, &st))
         return MCS_FAIL;
     snprintf(emu->mcs_path, sizeof emu->mcs_path, "%s", path);
-    mem_write32(&emu->mem, a[2], (uint32_t)st.st_size);
+    mem_write32(&emu->mem, a[2], (uint32_t)st.size);
     return 0;
 }
 
@@ -155,7 +159,7 @@ SC(sc_mcs_get_data1)
 {
     if (!emu->mcs_path[0])
         return MCS_FAIL;
-    FILE *f = fopen(emu->mcs_path, "rb");
+    FILE *f = host_fopen(emu->mcs_path, "rb");
     if (!f)
         return MCS_FAIL;
     bool ok = fseek(f, (long)a[0], SEEK_SET) == 0;
@@ -181,8 +185,8 @@ static void dir_path(Emu *emu, uint32_t dir, char *out, size_t cap)
 
 static bool is_dir(const char *path)
 {
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    HostStat st;
+    return host_stat(path, &st) && st.dir;
 }
 
 /* Bytes the items take, over all directories. */
@@ -191,29 +195,29 @@ static uint32_t mcs_used(Emu *emu)
     char root[600];
     snprintf(root, sizeof root, "%s/mcs", emu->data_dir);
     uint32_t used = 0;
-    DIR *d = opendir(root);
+    HostDir *d = host_opendir(root);
     if (!d)
         return 0;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (e->d_name[0] == '.')
+    const char *name;
+    while ((name = host_readdir(d))) {
+        if (name[0] == '.')
             continue;
         char sub[900];
-        snprintf(sub, sizeof sub, "%s/%s", root, e->d_name);
-        DIR *items = opendir(sub);
+        snprintf(sub, sizeof sub, "%s/%s", root, name);
+        HostDir *items = host_opendir(sub);
         if (!items)
             continue;
-        struct dirent *it;
-        while ((it = readdir(items))) {
+        const char *item;
+        while ((item = host_readdir(items))) {
             char path[1200];
-            struct stat st;
-            snprintf(path, sizeof path, "%s/%s", sub, it->d_name);
-            if (it->d_name[0] != '.' && stat(path, &st) == 0 && S_ISREG(st.st_mode))
-                used += (uint32_t)st.st_size;
+            HostStat st;
+            snprintf(path, sizeof path, "%s/%s", sub, item);
+            if (item[0] != '.' && host_stat(path, &st) && st.regular)
+                used += (uint32_t)st.size;
         }
-        closedir(items);
+        host_closedir(items);
     }
-    closedir(d);
+    host_closedir(d);
     return used;
 }
 
@@ -231,12 +235,12 @@ SC(sc_mcs_write_item)
         return MCS_UNALIGNED;
     if (!item_path(emu, a[0], a[1], path, sizeof path, false))
         return MCS_FAIL;
-    struct stat st;
-    uint32_t old = stat(path, &st) == 0 ? (uint32_t)st.st_size : 0;
+    HostStat st;
+    uint32_t old = host_stat(path, &st) ? (uint32_t)st.size : 0;
     if (mcs_used(emu) - old + a[3] > MCS_CAPACITY)
         return MCS_FULL;
     uint8_t *buf = copy_in(emu, a[4], a[3]);
-    FILE *f = fopen(path, "wb");
+    FILE *f = host_fopen(path, "wb");
     bool ok = buf && f && fwrite(buf, 1, a[3], f) == a[3];
     if (f)
         ok = fclose(f) == 0 && ok;
@@ -257,7 +261,7 @@ SC(sc_mcs_delete_dir)
     dir_path(emu, a[0], dir, sizeof dir);
     if (!is_dir(dir))
         return MCS_NO_DIR;
-    if (rmdir(dir) == 0)
+    if (host_rmdir(dir))
         return 0;
     return errno == ENOTEMPTY || errno == EEXIST ? MCS_NOT_EMPTY : MCS_FAIL;
 }
@@ -296,6 +300,8 @@ SC(sc_mcs_get_open_item)
         return MCS_FAIL;
     const char *name = strrchr(emu->mcs_path, '/');
     name = name ? name + 1 : emu->mcs_path;
+    if (name[0] == '~') /* see safe_name */
+        name++;
     for (size_t i = 0; i <= strlen(name); i++)
         mem_write8(&emu->mem, a[0] + (uint32_t)i, (uint8_t)name[i]);
     return 0;
@@ -314,7 +320,7 @@ SC(sc_clip_store)
     make_dir(dir);
     snprintf(path, sizeof path, "%s/CLIP", dir);
     uint8_t *buf = copy_in(emu, a[0], a[1]);
-    FILE *f = fopen(path, "wb");
+    FILE *f = host_fopen(path, "wb");
     bool ok = buf && f && fwrite(buf, 1, a[1], f) == a[1];
     if (f)
         ok = fclose(f) == 0 && ok;
@@ -358,7 +364,7 @@ SC(sc_alpha_get)
     uint8_t v[BCD_SIZE] = {0x10, 0x00};
     char path[700];
     alpha_file(emu, path, sizeof path, false);
-    FILE *f = i >= 0 ? fopen(path, "rb") : NULL;
+    FILE *f = i >= 0 ? host_fopen(path, "rb") : NULL;
     if (f) {
         uint8_t stored[BCD_SIZE];
         if (fseek(f, (long)i * BCD_SIZE, SEEK_SET) == 0 && fread(stored, 1, BCD_SIZE, f) == BCD_SIZE)
@@ -384,7 +390,7 @@ SC(sc_alpha_set)
         memset(all[k], 0, BCD_SIZE);
         all[k][0] = 0x10;
     }
-    FILE *f = fopen(path, "rb");
+    FILE *f = host_fopen(path, "rb");
     if (f) {
         size_t n = fread(all, 1, sizeof all, f);
         (void)n;
@@ -392,7 +398,7 @@ SC(sc_alpha_set)
     }
     for (int k = 0; k < BCD_SIZE; k++)
         all[i][k] = mem_read8(&emu->mem, a[1] + (uint32_t)k);
-    f = fopen(path, "wb");
+    f = host_fopen(path, "wb");
     if (f) {
         fwrite(all, 1, sizeof all, f);
         fclose(f);

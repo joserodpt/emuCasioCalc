@@ -176,8 +176,10 @@ Casio's own apps are not emulated: `APP_RUNMAT` (1A03), `APP_Program` (1945),
   add-ins' `gint_osmenu()` returns at once.
 - **Show calculator's screen**: Linux only (usbfs). macOS claims USB
   drives for itself, so it needs another way to send the vendor SCSI
-  commands. Projector mode is untested. So are the `1RC3` / `1RM2` frame
-  formats; the fx-CG50 sends `1RC2`. The ScreenR(XP) mode, which streams
+  commands. Windows could send them to the calculator's drive with
+  `IOCTL_SCSI_PASS_THROUGH_DIRECT` (whether without administrator rights is
+  untried), and would need WinUSB for gint's fxlink device. Projector mode is
+  untested. So are the `1RC3` / `1RM2` frame formats; the fx-CG50 sends `1RC2`. The ScreenR(XP) mode, which streams
   over plain USB bulk (`07cf:6101`), isn't handled.
 - **Monochrome models** (`.g1a`): gint add-ins on the SH4-based models run
   (tests/gint-mono, gint-dual, gint-files), and so do fxlib ones that stay

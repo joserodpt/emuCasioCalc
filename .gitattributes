@@ -1,0 +1,5 @@
+# Checkouts on Windows keep the shell script runnable (from Git Bash, WSL)
+*.sh    text eol=lf
+# Read byte for byte by the build
+*.png   binary
+*.ttf   binary

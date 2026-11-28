@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "host.h"
+
 static uint32_t crc_table[256];
 
 static uint32_t crc(uint32_t c, const uint8_t *p, size_t n)
@@ -229,7 +231,7 @@ static bool write_png(const char *path, int w, int h, int color_type, const uint
     ihdr[8] = 8; /* bits per channel or index */
     ihdr[9] = (uint8_t)color_type;
     ihdr[10] = ihdr[11] = ihdr[12] = 0;
-    FILE *f = fopen(path, "wb");
+    FILE *f = host_fopen(path, "wb");
     bool ok = f && fwrite(SIG, 1, 8, f) == 8 && chunk(f, "IHDR", ihdr, 13) &&
               (color_type != 3 || chunk(f, "PLTE", plte, (size_t)n_colors * 3)) && chunk(f, "IDAT", z, z_n) &&
               chunk(f, "IEND", NULL, 0);

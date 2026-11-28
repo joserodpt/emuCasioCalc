@@ -2,12 +2,15 @@
  * the user's icon theme and a launcher in the applications menu, so docks,
  * the app grid and Alt-Tab show the icon (they match the window to the
  * launcher by the window class, the app identifier, APP_ID). --export-icon
- * saves the icon as a PNG. */
+ * saves the icon as a PNG. On Windows --install-desktop is in
+ * desktop_win32.c. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/stat.h>
+#endif
 
 #include "app_icon.h"
 #include "platform.h"
@@ -24,6 +27,9 @@ bool desktop_export_icon(const char *path, int size)
     return ok;
 }
 
+#ifndef _WIN32
+
+#ifndef __APPLE__
 /* mkdir -p */
 static bool make_dirs(const char *path)
 {
@@ -39,6 +45,7 @@ static bool make_dirs(const char *path)
     }
     return mkdir(p, 0755) == 0 || errno == EEXIST;
 }
+#endif
 
 bool desktop_install(const char *run)
 {
@@ -110,3 +117,5 @@ bool desktop_install(const char *run)
     return ok;
 #endif
 }
+
+#endif /* !_WIN32 */

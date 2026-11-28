@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "audio.h"
+#include "host.h"
 #include "view.h"
 
 /* Played sound is kept between these amounts ahead of the speakers: the
@@ -60,7 +61,7 @@ static void wav_header(uint8_t *h, uint32_t samples)
 bool platform_sound_record(const char *path)
 {
     uint8_t h[44];
-    if (!(wav = fopen(path, "wb")))
+    if (!(wav = host_fopen(path, "wb")))
         return false;
     snprintf(wav_path, sizeof wav_path, "%s", path);
     wav_header(h, 0);

@@ -4,7 +4,7 @@
 
 # emuCasioCalc
 
-**An emulator for Casio fx-CG50 / fx-CG10 / fx-CG20 (Prizm) add-ins, and gint add-ins for the monochrome fx-9860G models, on Linux and macOS**
+**An emulator for Casio fx-CG50 / fx-CG10 / fx-CG20 (Prizm) add-ins, and gint add-ins for the monochrome fx-9860G models, on Windows, Linux and macOS**
 
 Runs `.g3a` add-ins on a PC: OS-based ones (libfxcg / PrizmSDK) and gint
 ones (fxSDK), plus monochrome `.g1a` gint add-ins for the fx-9860GII and
@@ -13,7 +13,7 @@ demos, the on-screen keyboard, Casio's own fonts from your OS dump, and a
 live view of a real calculator's screen over USB.
 
 ![Calculator](https://img.shields.io/badge/calculator-fx--CG50%20%7C%20CG10%20%7C%20CG20%20%7C%20fx--9860G-1f6feb)
-![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-555555)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-555555)
 ![Language](https://img.shields.io/badge/language-C11-555555)
 ![Built with](https://img.shields.io/badge/built%20with-SDL3-8a2be2)
 ![Syscalls](https://img.shields.io/badge/syscalls-193%20of%20273%20(71%25)-2ea44f)
@@ -60,6 +60,8 @@ code on an interpreter and handles two kinds of add-ins:
 
 ## Building and running
 
+On Windows, see [below](#windows).
+
 You need CMake, SDL3 and Python 3 (`brew install cmake sdl3` on macOS; on
 Linux, SDL3 from your package manager or from source, then pass
 `-DCMAKE_PREFIX_PATH=<prefix>`).
@@ -72,6 +74,53 @@ ctest --test-dir build --output-on-failure
 ./run.sh                  # rebuilds if the sources changed, opens an empty window (File > Open)
 ./run.sh some-addin.g3a   # same, starting that add-in (quote paths with spaces)
 ```
+
+### Windows
+
+Windows 10 or 11, built natively (no WSL or Cygwin) with Visual Studio or
+MinGW-w64. You need CMake 3.21 or newer, SDL3 and Python 3.
+
+**Visual Studio** 2022 or newer (the *Desktop development with C++*
+workload): download `SDL3-devel-<version>-VC.zip` from
+[SDL's releases](https://github.com/libsdl-org/SDL/releases), unpack it, and
+in PowerShell:
+
+```powershell
+$env:CMAKE_PREFIX_PATH = "C:\path\to\SDL3-<version>"
+cmake -S . -B build
+cmake --build build --config RelWithDebInfo
+ctest --test-dir build -C RelWithDebInfo --output-on-failure
+
+.\run.ps1                    # rebuilds if the sources changed, opens an empty window
+.\run.ps1 some-addin.g3a     # same, starting that add-in
+```
+
+If PowerShell refuses to run scripts, use
+`powershell -ExecutionPolicy Bypass -File run.ps1`. The programs are in
+`build\RelWithDebInfo\`.
+
+**MinGW-w64**, in an [MSYS2](https://www.msys2.org/) *UCRT64* shell:
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,python,sdl3}
+cmake -S . -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/emucasiocalc.exe some-addin.g3a
+```
+
+The build makes two programs, with `SDL3.dll` copied beside them (and, with
+MSYS2, the DLLs that one needs):
+`emucasiocalc.exe` for the command line, and `emucasiocalcw.exe`, the same
+without a console window, for shortcuts and Explorer's *Open with*. Without a
+console, what would be printed goes to
+`%APPDATA%\emuCasioCalc\emucasiocalc.log`.
+`emucasiocalc.exe --install-desktop` adds the emulator to the Start menu.
+To copy it elsewhere, take the `.exe` and `.dll` files together.
+
+In the commands below, write `build\RelWithDebInfo\emucasiocalc.exe` (Visual
+Studio) for `./build/emucasiocalc`, and quote lists of keys in PowerShell:
+`--keys "EXE,EXIT"`.
 
 <details>
 <summary><b>Command-line options</b></summary>
@@ -296,15 +345,17 @@ File > Copy add-in to calculator: plug the calculator in by USB and choose
 that drive when one with an `@MainMem` folder is mounted; pick it and the
 running .g3a is copied to its root (asking before replacing a file of the
 same name or writing to a folder that isn't a calculator), then the drive is
-ejected (`udisksctl` or `gio` on Linux, `diskutil` on macOS) so the cable can
+ejected (as Explorer's Eject does on Windows; `udisksctl` or `gio` on Linux,
+`diskutil` on macOS) so the cable can
 be unplugged; the add-in then appears in the main menu. Every step is logged
 on the terminal (`copy to calculator: ...`).
 
 The calculator's USB storage (fx-CG50, `07cf:6103`) fails any transfer over
 4 kB, while Linux sends up to 120 kB at once, so ordinary copies to it fail
 with "Input/output error" (the kernel log shows `DID_ERROR`). The emulator
-sends each 4 kB block on its own. To fix copies from any program, limit
-transfers for the calculator (as root), then plug it in again:
+sends each 4 kB block on its own (on Windows too, writing unbuffered). On
+Linux, to fix copies from any program, limit transfers for the calculator (as
+root), then plug it in again:
 
 ```sh
 echo 'ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="07cf", ATTR{queue/max_sectors_kb}="4"' \
@@ -324,7 +375,8 @@ fonts of the OS's sizes), Unifont, or Casio's own fonts. Those aren't
 included: they are read from a dump of your calculator's OS, made with the
 FirmDump add-in (casioCalcApps, `scripts/firmdump-recv.md`). File > Load OS
 dump reads one (the OS or ROM dump), switches to Font: Casio and keeps the
-dump's OS part in `~/.local/share/emuCasioCalc/` for the next runs;
+dump's OS part in `~/.local/share/emuCasioCalc/` (on Windows,
+`%APPDATA%\emuCasioCalc\`) for the next runs;
 `--os-dump F` uses F for one run. The dump's own glyph lookups (syscalls
 0x01E8-0x01EB) run on a private CPU to find each character's bitmap, so
 every character the OS draws comes out as on the calculator, whatever the OS
@@ -364,7 +416,9 @@ like `\\fls0\GAME.sav`) under `storage/fls0/`, main memory items (`MCS*`
 syscalls) under `storage/mcs/<folder>/<item>`. Files an add-in opens are
 also copied into the emulated flash, where they live on the calculator: some
 add-ins read them from there directly (CGDoom finds `doom.wad` that way, so
-put it in `storage/fls0/doom.wad`).
+put it in `storage/fls0/doom.wad`). On Windows, a file or folder with a name
+Windows reserves (`CON`, `NUL`, `COM1`..., or one ending in a dot or a space)
+can't be created in the storage memory.
 
 **Settings** are remembered between runs, in `settings.ini` in the
 emulator's data folder (with the kept OS dump): zoom, window position,
@@ -384,6 +438,10 @@ the emulator to the applications menu with its icon (in
 `~/.local/share/applications` and the user's icon theme), so the dock, the
 app grid and Alt-Tab show it. `--export-icon F.png` saves the icon at
 1024 x 1024 (that's `assets/icon.png`).
+
+**Start menu (Windows)**: `emucasiocalc.exe --install-desktop` makes a Start
+menu shortcut to `emucasiocalcw.exe` (or to the program given after it),
+starting in its folder, which is where `storage` goes.
 
 </details>
 
@@ -480,12 +538,14 @@ emuCasioCalc/
 │   ├── engine/       the emulated machine: CPU, memory, SH7305, display
 │   │   └── os/       high-level emulation of the Casio OS (syscalls)
 │   ├── views/        windows (SDL3): main window, menus, info, keyboard, USB
-│   └── utils/        g3a loader, PNG and GIF writers, key table
+│   ├── utils/        g3a loader, PNG and GIF writers, key table, host system
+│   └── win32/        the Windows programs' resources (icon, manifest)
 ├── tests/            CPU tests, gint and OS test add-ins (run by CTest)
 ├── tools/            generators: fonts, OS messages, hello.g3a
 ├── assets/           the icon and the fonts (with their licences)
 ├── cmake/            build helpers (embedding files, build info)
-└── run.sh            rebuild if needed, then run
+├── run.sh            rebuild if needed, then run (Linux, macOS)
+└── run.ps1           the same on Windows
 ```
 
 <details>
@@ -522,10 +582,10 @@ emuCasioCalc/
 | `window.c` | Main window, keyboard, the `platform.h` interface |
 | `menubar.c` | Menu bar: menus, Info button, shortcuts, actions |
 | `info_window.c` | Add-in information window |
-| `send_addin.c` | File > Copy add-in to calculator |
+| `send_addin.c` | File > Copy add-in to calculator (`send_addin_win32.c`: its drives on Windows) |
 | `screen_receiver.c` | File > Show calculator's screen: Screen Receiver and fxlink over usbfs |
 | `keypad.c` | The on-screen keyboard (View > Keyboard) |
-| `desktop.c` | `--install-desktop` (launcher and icon theme), `--export-icon` |
+| `desktop.c` | `--install-desktop` (launcher and icon theme; `desktop_win32.c`: the Start menu), `--export-icon` |
 | `recorder.c` | File > Record GIF: frames as shown, their timing, the REC time |
 | `sound.c` | Emulation > Sound (SDL audio stream) and `--audio-out` WAV files |
 | `settings.c` | Settings remembered between runs (`settings.ini`) |
@@ -537,10 +597,13 @@ emuCasioCalc/
 | `png.c` | PNG writer (palette or RGB, its own deflate) |
 | `gif.c` | Animated GIF writer: changed rectangles, transparency, median cut, LZW |
 | `keys.c` | Calculator keys: names, GetKey codes, key matrix positions |
+| `host.h` | What differs between systems: files, paths, time (`host_posix.c`, `host_win32.c`) |
 | `tests/test_cpu.c` | CPU tests (division, delay slots, carries, shifts, repeat loops, TRAPA/RTE/banks) |
+| `tests/test_host.c` | The host layer, the storage and main memory syscalls on the host's files, copying to a calculator |
 | `tests/gint-*` | gint add-ins used as integration tests |
 | `tests/os-apps` | OS syscall test add-ins (one per group), run by CTest |
 | `tools/make_hello_g3a.py` | Hand-assembles the `hello.g3a` smoke test (HLE) |
+| `tools/make_ico.py` | Makes the Windows icon from `assets/icon.png` (at build time) |
 
 ### Memory map
 
@@ -566,8 +629,9 @@ Addresses on the fx-CG50 (fx-CG10/20 in brackets):
 
 ### Tests
 
-`ctest` runs the CPU tests, the hand-assembled `hello.g3a`, and the test
-add-ins. `tests/gint-hello` (display, keyboard, timers, RTC),
+`ctest` runs the CPU tests, the host tests, the hand-assembled `hello.g3a`,
+and the test add-ins. On GitHub, `.github/workflows/windows.yml` builds and
+tests on Windows with Visual Studio and MinGW-w64. `tests/gint-hello` (display, keyboard, timers, RTC),
 `tests/gint-stress` (rendering through gint's DSP-loop blitters, heap, frame
 timing, and F1 for a deliberate address error that gint's panic screen must
 catch) and `tests/gint-files` (`Bfile_*` file operations, built for both
@@ -618,7 +682,8 @@ Next steps:
 - Sound only from the link port's TX pin; nothing is ever received on it.
 - Not planned: DSP arithmetic instructions, USB for add-ins, and an FPU
   (the SH7305 has none; add-ins use soft-float).
-- Showing a calculator's screen works on Linux only for now.
+- Showing a calculator's screen works on Linux only for now (not on Windows
+  or macOS).
 - Built-in apps (Run-Matrix, Graph...) are part of the OS and can't run here.
 
 ## Legal and credits

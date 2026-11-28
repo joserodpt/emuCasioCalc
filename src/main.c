@@ -2,12 +2,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "casio_font.h"
 #include "display.h"
 #include "emu.h"
 #include "g3a.h"
+#include "host.h"
 #include "keys.h"
 #include "platform.h"
 
@@ -45,7 +45,7 @@ static void format_device_id(const uint8_t id[DEVICE_ID_SIZE], char hex[2 * DEVI
 /* The whole of a text file (malloc'd), or NULL. */
 static char *read_text(const char *path)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = host_fopen(path, "rb");
     if (!f)
         return NULL;
     char *text = NULL;
@@ -97,8 +97,13 @@ static void usage(const char *argv0)
             "  --record F         record the screen to F (an animated .gif) until the window\n"
             "                     closes; headless, until the run ends, in emulated time\n"
             "  --export-icon F    save the emulator's icon to F (.png, 1024 x 1024) and quit\n"
+#ifdef _WIN32
+            "  --install-desktop [EXE]  add a shortcut running EXE (default: this\n"
+            "                     program, without a console) to the Start menu, and quit\n"
+#else
             "  --install-desktop [CMD]  add the icon and a launcher running CMD (default:\n"
             "                     this program) to the desktop's applications, and quit\n"
+#endif
             "  --icon F           save the add-in's menu icon to F (.bmp)\n"
             "  --info             open the add-in information window at start\n"
             "  --model M          calculator to emulate: auto (default, detected from the\n"
@@ -326,8 +331,16 @@ static bool run(Emu *emu, bool headless)
     return platform_has_command();
 }
 
+/* The program couldn't start: its exit status. */
+static int give_up(int status)
+{
+    host_report_failure();
+    return status;
+}
+
 int main(int argc, char **argv)
 {
+    host_start(&argc, &argv);
     int scale = 0; /* the zoom remembered (4 the first time) */
     Options opt = {0};
     const char *path = NULL, *screenshot = NULL, *window_shot = NULL, *icon = NULL;
@@ -340,20 +353,18 @@ int main(int argc, char **argv)
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--export-icon") && i + 1 < argc)
-            return desktop_export_icon(argv[i + 1], 1024) ? 0 : 1;
+            return desktop_export_icon(argv[i + 1], 1024) ? 0 : give_up(1);
         if (!strcmp(argv[i], "--install-desktop")) {
-            char self[1024];
+            char self[HOST_PATH_MAX];
             const char *run = i + 1 < argc && argv[i + 1][0] != '-' ? argv[i + 1] : NULL;
             if (!run) {
-                ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-                if (n <= 0) {
+                if (!host_exe_path(self, sizeof self)) {
                     fprintf(stderr, "--install-desktop: give the command to run\n");
-                    return 2;
+                    return give_up(2);
                 }
-                self[n] = '\0';
                 run = self;
             }
-            return desktop_install(run) ? 0 : 1;
+            return desktop_install(run) ? 0 : give_up(1);
         }
         if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace")) opt.trace = true;
@@ -367,10 +378,10 @@ int main(int argc, char **argv)
                            &tm.tm_hour, &tm.tm_min, &tm.tm_sec);
             tm.tm_year -= 1900;
             tm.tm_mon -= 1;
-            time_t t = n >= 6 && (sep == ' ' || sep == 'T') ? mktime(&tm) : (time_t)-1;
+            time_t t = n >= 6 && (sep == ' ' || sep == 'T') ? host_mktime(&tm) : (time_t)-1;
             if (t == (time_t)-1) {
                 fprintf(stderr, "--clock: give a date and time, like \"2026-01-01 12:00\"\n");
-                return 2;
+                return give_up(2);
             }
             emu_set_clock((int64_t)t);
         }
@@ -379,7 +390,7 @@ int main(int argc, char **argv)
             const char *f = argv[++i];
             if (!(opt.script = read_text(f))) {
                 fprintf(stderr, "--script: cannot read %s\n", f);
-                return 2;
+                return give_up(2);
             }
         }
         else if (!strcmp(argv[i], "--headless")) opt.headless = true;
@@ -399,11 +410,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--keyboard")) keyboard = true;
         else if (!strcmp(argv[i], "--ui-scale") && i + 1 < argc) platform_set_ui_scale((float)atof(argv[++i]));
         else if (argv[i][0] != '-' && !path) path = argv[i];
-        else { usage(argv[0]); return 2; }
+        else { usage(argv[0]); return give_up(2); }
     }
     if (!path && opt.headless) {
         usage(argv[0]);
-        return 2;
+        return give_up(2);
     }
     /* What the window remembered; the options below override it for this
      * run. Headless runs (tests) start from the defaults. */
@@ -419,7 +430,7 @@ int main(int argc, char **argv)
     if (device_id) {
         if (!parse_device_id(device_id, id)) {
             fprintf(stderr, "--device-id: give 16 hex digits, like 0123456789ABCDEF\n");
-            return 2;
+            return give_up(2);
         }
         emu_set_device_id(id);
     }
@@ -438,7 +449,7 @@ int main(int argc, char **argv)
             platform_set_model_choice(CHOICE_FX9750G3);
         } else {
             usage(argv[0]);
-            return 2;
+            return give_up(2);
         }
     }
     if (speed)
@@ -446,7 +457,7 @@ int main(int argc, char **argv)
     if (timing) {
         if (strcmp(timing, "fast") && strcmp(timing, "realistic")) {
             usage(argv[0]);
-            return 2;
+            return give_up(2);
         }
         platform_set_realistic(!strcmp(timing, "realistic"));
     }
@@ -458,7 +469,7 @@ int main(int argc, char **argv)
                 style = i;
         if (style < 0) {
             usage(argv[0]);
-            return 2;
+            return give_up(2);
         }
         platform_set_font(style);
     }
@@ -479,7 +490,7 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr, "OS dump %s: %s\n", os_dump, err);
             if (os_dump != kept)
-                return 1;
+                return give_up(1);
         }
     }
     if (platform_font() == FONT_STYLE_CASIO && !casio_fonts_loaded())
@@ -493,7 +504,7 @@ int main(int argc, char **argv)
                 lang = i;
         if (lang < 0) {
             usage(argv[0]);
-            return 2;
+            return give_up(2);
         }
         platform_set_language(lang);
     }
@@ -505,27 +516,27 @@ int main(int argc, char **argv)
                 cv = BATTERY_LEVEL_CV[i];
         if (cv < 300 || cv > 600) {
             usage(argv[0]);
-            return 2;
+            return give_up(2);
         }
         platform_set_battery(cv);
     }
     if (!platform_init(scale > 0 ? scale : opt.headless ? 4 : 0, opt.headless))
-        return 1;
+        return give_up(1);
     if (record && !platform_record(record)) {
         fprintf(stderr, "could not create %s\n", record);
-        return 1;
+        return give_up(1);
     }
     if (audio_out && !platform_sound_record(audio_out)) {
         fprintf(stderr, "could not create %s\n", audio_out);
-        return 1;
+        return give_up(1);
     }
     static char current[1024]; /* the add-in Reset reloads, "" if none yet */
     bool loaded = false, first = true;
     if (path) {
         if (!load(&emu, &opt, path, &info, true))
-            return 1;
+            return give_up(1);
         if (icon && !platform_save_bmp(icon, info.icon, G3A_ICON_W, G3A_ICON_H))
-            return 1;
+            return give_up(1);
         snprintf(current, sizeof current, "%s", path);
         loaded = true;
         first = false;

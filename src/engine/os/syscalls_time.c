@@ -18,6 +18,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "host.h"
 #include "syscalls.h"
 #include "syscalls_impl.h"
 
@@ -159,7 +160,7 @@ SC(sc_rtc_reset)
 {
     if (a[0]) {
         struct tm tm = {.tm_year = 100, .tm_mon = 0, .tm_mday = 1, .tm_isdst = -1};
-        set_clock(emu, mktime(&tm));
+        set_clock(emu, host_mktime(&tm));
     }
     return 0;
 }
@@ -185,7 +186,7 @@ SC(sc_rtc_set_date_time)
         .tm_sec = bcd(b[6]),
         .tm_isdst = -1,
     };
-    time_t t = mktime(&tm);
+    time_t t = host_mktime(&tm);
     if (t != (time_t)-1)
         set_clock(emu, t);
     return 0;

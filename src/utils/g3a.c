@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "host.h"
 #include "keys.h"
 
 /* The header starts with "USBPower" with every byte inverted. */
@@ -170,7 +171,7 @@ static bool is_g1a(const unsigned char *buf, long size)
 bool g3a_read(const char *path, G3aFile *file)
 {
     memset(file, 0, sizeof *file);
-    FILE *f = fopen(path, "rb");
+    FILE *f = host_fopen(path, "rb");
     if (!f) {
         perror(path);
         return false;

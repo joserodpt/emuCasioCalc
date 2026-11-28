@@ -20,10 +20,10 @@
  */
 #include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #include "display.h"
 #include "font.h"
+#include "host.h"
 #include "platform.h"
 #include "syscalls_impl.h"
 
@@ -44,13 +44,13 @@ SC(sc_take_screenshot)
     (void)a;
     char dir[600], path[700];
     snprintf(dir, sizeof dir, "%s/fls0", emu->data_dir);
-    mkdir(emu->data_dir, 0755);
-    mkdir(dir, 0755);
-    struct stat st;
+    host_mkdir(emu->data_dir);
+    host_mkdir(dir);
+    HostStat st;
     int n = 1;
     for (; n < 10000; n++) {
         snprintf(path, sizeof path, "%s/CAPT%04d.bmp", dir, n);
-        if (stat(path, &st) != 0)
+        if (!host_stat(path, &st))
             break;
     }
     static uint16_t pixels[LCD_WIDTH * LCD_HEIGHT];

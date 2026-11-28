@@ -1,6 +1,5 @@
 /* The menu bar at the top of the main window: drop-down menus, buttons,
  * Ctrl shortcuts and the actions behind them. */
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +7,7 @@
 
 #include "casio_font.h"
 #include "display.h"
+#include "host.h"
 #include "view.h"
 
 typedef enum {
@@ -582,7 +582,7 @@ static void timestamped(char *out, size_t cap, const char *stem, const char *ext
 {
     time_t t = time(NULL);
     struct tm tm;
-    localtime_r(&t, &tm);
+    host_localtime(t, &tm);
     char stamp[32];
     strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
     snprintf(out, cap, "%s-%s.%s", stem, stamp, ext);
@@ -689,14 +689,13 @@ static void toggle_recording(void)
 
 /* The folder File > Open starts in: the running add-in's, else the last
  * one's. */
-static const char *open_folder(char buf[PATH_MAX])
+static const char *open_folder(char buf[HOST_PATH_MAX])
 {
-    char *slash = view_app_path[0] && realpath(view_app_path, buf) ? strrchr(buf, '/') : NULL;
-    if (slash) {
-        slash[1] = '\0';
+    if (view_app_path[0] && host_realpath(view_app_path, buf, HOST_PATH_MAX)) {
+        buf[host_basename(buf) - buf] = '\0';
         return buf;
     }
-    return settings_folder()[0] ? settings_folder() : NULL;
+    return settings_folder()[0] ? host_dialog_folder(settings_folder(), buf, HOST_PATH_MAX) : NULL;
 }
 
 static void run_action(Action a)
@@ -704,7 +703,7 @@ static void run_action(Action a)
     static const SDL_DialogFileFilter FILTERS[] = {{"Casio add-ins (fx-CG, fx-9860G)", "g3a;g1a"},
                                                    {"All files", "*"}};
     static const SDL_DialogFileFilter DUMPS[] = {{"OS dumps", "bin"}, {"All files", "*"}};
-    char path[256], folder[PATH_MAX];
+    char path[256], folder[HOST_PATH_MAX];
     switch (a) {
     case A_OPEN:
         SDL_ShowOpenFileDialog(open_done, NULL, view_window, FILTERS, 2, open_folder(folder), false);
@@ -758,6 +757,11 @@ static void run_action(Action a)
         for (char *p = path; *p; p++)
             if (*p == '/' || *p == '\\' || *p == ' ')
                 *p = '_';
+#ifdef _WIN32 /* characters Windows file names can't have */
+        for (char *p = path; *p; p++)
+            if ((unsigned char)*p < 0x20 || strchr("<>:\"|?*", *p))
+                *p = '_';
+#endif
         saved(platform_save_bmp(path, view_app.icon, G3A_ICON_W, G3A_ICON_H), path);
         break;
     case A_QUIT: view_pending = CMD_QUIT; break;
