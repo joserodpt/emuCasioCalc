@@ -4,10 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/stat.h>
 
 #include "app_icon.h"
+#include "host.h"
 #include "keys.h"
 #include "png.h"
 #include "r61524.h"
@@ -263,7 +262,8 @@ void platform_set_font(int style)
 }
 
 /* File > Load OS dump keeps the dump's OS part here, for the next runs
- * (~/.local/share/emuCasioCalc/ on Linux). */
+ * (~/.local/share/emuCasioCalc/ on Linux, %APPDATA%\emuCasioCalc\ on
+ * Windows). */
 #define KEPT_OS_DUMP "os-dump.bin"
 #define OS_PART      0x00800000 /* the OS; the rest of a ROM dump is the user's storage */
 
@@ -290,12 +290,12 @@ bool view_keep_os_dump(const char *src)
     if (!strcmp(src, dst))
         return true;
     static unsigned char buf[OS_PART];
-    FILE *in = fopen(src, "rb");
+    FILE *in = host_fopen(src, "rb");
     if (!in)
         return false;
     size_t n = fread(buf, 1, sizeof buf, in);
     fclose(in);
-    FILE *out = fopen(dst, "wb");
+    FILE *out = host_fopen(dst, "wb");
     if (!out)
         return false;
     bool ok = fwrite(buf, 1, n, out) == n;
@@ -465,24 +465,20 @@ static void watch_app(void)
     if (now < next_check)
         return;
     next_check = now + WATCH_MS;
-    struct stat st;
-    if (stat(view_app_path, &st) != 0)
+    HostStat st;
+    if (!host_stat(view_app_path, &st))
         return; /* being replaced: look again later */
-#ifdef __APPLE__
-    int64_t m = (int64_t)st.st_mtimespec.tv_sec * 1000000000 + st.st_mtimespec.tv_nsec;
-#else
-    int64_t m = (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
-#endif
+    int64_t m = st.mtime_ns;
     if (strcmp(path, view_app_path)) { /* a newly loaded add-in */
         snprintf(path, sizeof path, "%s", view_app_path);
         mtime_ns = m;
-        size = (int64_t)st.st_size;
+        size = (int64_t)st.size;
         changed = false;
         return;
     }
-    if (m != mtime_ns || (int64_t)st.st_size != size) {
+    if (m != mtime_ns || (int64_t)st.size != size) {
         mtime_ns = m;
-        size = (int64_t)st.st_size;
+        size = (int64_t)st.size;
         changed = true; /* reload once it stops changing */
         return;
     }
@@ -717,7 +713,7 @@ bool platform_save_window(const char *path)
 bool platform_save_image(const char *path, const uint16_t *pixels, int w, int h, int scale)
 {
     size_t n = strlen(path);
-    if (n >= 4 && !strcasecmp(path + n - 4, ".png")) {
+    if (n >= 4 && !host_strcasecmp(path + n - 4, ".png")) {
         bool ok = png_save_rgb565(path, pixels, w, h, scale);
         if (!ok)
             fprintf(stderr, "%s: could not write it\n", path);

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "cpu.h"
+#include "host.h"
 #include "mem.h"
 
 #define DUMP_BASE    0x80000000u
@@ -154,7 +155,7 @@ bool casio_fonts_load(const uint8_t *dump, size_t size, char *err, size_t errlen
 
 bool casio_fonts_load_file(const char *path, char *err, size_t errlen)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = host_fopen(path, "rb");
     if (!f) {
         snprintf(err, errlen, "can't open %s", path);
         return false;

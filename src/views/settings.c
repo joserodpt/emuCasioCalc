@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "display.h"
+#include "host.h"
 #include "view.h"
 
 #define SETTINGS_FILE "settings.ini"
@@ -84,7 +85,7 @@ static const struct {
 static int loaded[SETTING_COUNT];
 static bool has[SETTING_COUNT];
 static int start[SETTING_COUNT];
-static char folder[1024];
+static char folder[HOST_PATH_MAX];
 static char device_id[2 * 8 + 1]; /* hex, "" if none */
 
 /* The emulator's per-user folder (SDL's "pref" folder): settings and the
@@ -130,10 +131,10 @@ static bool settings_path(char *path, size_t cap)
 
 bool platform_load_settings(void)
 {
-    char path[1024], line[1200];
+    char path[1024], line[HOST_PATH_MAX + 32]; /* "folder=" and a path */
     if (!settings_path(path, sizeof path))
         return false;
-    FILE *f = fopen(path, "r");
+    FILE *f = host_fopen(path, "r");
     if (!f)
         return false;
     while (fgets(line, sizeof line, f)) {
@@ -203,7 +204,7 @@ void settings_save(void)
     if (!settings_path(path, sizeof path))
         return;
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
+    FILE *f = host_fopen(tmp, "w");
     if (!f)
         return;
     fprintf(f, "# emuCasioCalc's settings, written when its window closes\n");
@@ -214,13 +215,10 @@ void settings_save(void)
         fprintf(f, "%s=%d\n", SETTINGS[i].key, v);
     }
     /* the folder of the add-in last run, as an absolute path */
-    char real[PATH_MAX];
-    if (view_app_path[0] && realpath(view_app_path, real)) {
-        char *slash = strrchr(real, '/');
-        if (slash) {
-            *slash = '\0';
-            snprintf(folder, sizeof folder, "%s", real[0] ? real : "/");
-        }
+    char real[HOST_PATH_MAX];
+    if (view_app_path[0] && host_realpath(view_app_path, real, sizeof real)) {
+        host_parent(real);
+        snprintf(folder, sizeof folder, "%s", real);
     }
     if (folder[0])
         fprintf(f, "folder=%s\n", folder);
@@ -230,7 +228,7 @@ void settings_save(void)
     if (fclose(f) != 0)
         ok = false;
     if (ok)
-        rename(tmp, path);
+        host_rename(tmp, path);
     else
-        remove(tmp);
+        host_remove(tmp);
 }

@@ -57,7 +57,8 @@ static bool ui_font_init(void)
     if (!stbtt_InitFont(&font, UI_FONT_TTF, stbtt_GetFontOffsetForIndex(UI_FONT_TTF, 0)))
         return false;
     int x0, y0, x1, y1;
-    stbtt_GetCodepointBox(&font, 'H', &x0, &y0, &x1, &y1);
+    if (!stbtt_GetCodepointBox(&font, 'H', &x0, &y0, &x1, &y1))
+        return false;
     cap_per_px = (float)y1 * stbtt_ScaleForPixelHeight(&font, 1.0f);
     font_ok = true;
     return true;

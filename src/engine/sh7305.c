@@ -5,6 +5,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "host.h"
+
 /* Register pages (P2 / P4 addresses). */
 #define INTC_PAGE   0xA4080000u
 #define TMU_PAGE    0xA4490000u
@@ -425,7 +427,7 @@ static void rtc_store(Sh7305 *hw)
     uint64_t now = hw->cpu->instructions, hz = sh7305_iphi_hz(hw);
     time_t t = (time_t)(hw->rtc_base + (int64_t)(now / hz));
     struct tm tm;
-    localtime_r(&t, &tm);
+    host_localtime(t, &tm);
     r[0x00] = (uint8_t)(now * 128 / hz & 0x7F);
     r[0x02] = bcd(tm.tm_sec);
     r[0x04] = bcd(tm.tm_min);

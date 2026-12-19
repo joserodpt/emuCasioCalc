@@ -17,6 +17,7 @@
 #include <time.h>
 
 #include "display.h"
+#include "host.h"
 #include "syscalls_impl.h"
 
 typedef uint32_t (*SyscallFn)(Emu *emu, const uint32_t *args);
@@ -57,7 +58,7 @@ static SC(sc_rtc_get_time)
     uint64_t hz = sh7305_iphi_hz(&emu->hw), now = emu->cpu.instructions;
     time_t t = (time_t)(emu->hw.rtc_base + (int64_t)(now / hz));
     struct tm tm;
-    localtime_r(&t, &tm);
+    host_localtime(t, &tm);
     uint32_t v[4] = {(uint32_t)tm.tm_hour, (uint32_t)tm.tm_min, (uint32_t)tm.tm_sec,
                      (uint32_t)(now % hz * 1000 / hz)};
     for (int i = 0; i < 4; i++)

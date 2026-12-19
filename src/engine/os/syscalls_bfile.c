@@ -10,14 +10,13 @@
  * name; "." and ".." are not listed; storage is 16 MB.
  */
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
+#include "host.h"
 #include "syscalls_impl.h"
 
 #define ERR_NOT_FOUND      (-1)   /* IML_FILEERR_ENTRYNOTFOUND */
@@ -38,10 +37,25 @@ static void make_parents(const char *path)
     for (char *s = p + 1; *s; s++) {
         if (*s == '/') {
             *s = '\0';
-            mkdir(p, 0755);
+            host_mkdir(p);
             *s = '/';
         }
     }
+}
+
+/* Whether every name in a relative path can be a file name here (all can,
+ * but on Windows). */
+static bool safe_components(const char *rel)
+{
+    while (*rel) {
+        size_t n = strcspn(rel, "/");
+        char name[300];
+        snprintf(name, sizeof name, "%.*s", (int)n, rel);
+        if (n && !host_safe_name(name))
+            return false;
+        rel += n + (rel[n] == '/');
+    }
+    return true;
 }
 
 /* Converts an OS path (16-bit characters, '\\' separators) to a host path
@@ -68,7 +82,7 @@ static bool host_path(Emu *emu, uint32_t addr, char *out, size_t cap)
     for (; *s && r + 1 < sizeof rel; s++)
         rel[r++] = *s == '\\' ? '/' : *s;
     rel[r] = '\0';
-    if (!rel[0] || strstr(rel, "..") || strchr(rel, ':'))
+    if (!rel[0] || strstr(rel, "..") || strchr(rel, ':') || !safe_components(rel))
         return false;
     return snprintf(out, cap, "%s/%s", emu->data_dir, rel) < (int)cap;
 }
@@ -78,22 +92,21 @@ static bool host_path(Emu *emu, uint32_t addr, char *out, size_t cap)
  * CGDoom find a file's data by searching flash for its pages. */
 static int copy_to_flash(Emu *emu, const char *path, FILE *f)
 {
-    struct stat st;
-    if (fstat(fileno(f), &st) != 0)
+    HostStat st;
+    if (!host_fstat(f, &st))
         return -1;
     int i;
     for (i = 0; i < emu->flash_file_count; i++)
         if (!strcmp(emu->flash_files[i].path, path))
             break;
-    if (i < emu->flash_file_count && emu->flash_files[i].size == (uint32_t)st.st_size &&
-        emu->flash_files[i].mtime == (int64_t)st.st_mtime)
+    if (i < emu->flash_file_count && emu->flash_files[i].size == (uint32_t)st.size &&
+        emu->flash_files[i].mtime == st.mtime)
         return i; /* unchanged */
     uint32_t off = (emu->flash_next + 0xFFF) & ~0xFFFu;
-    bool reuse = i < emu->flash_file_count &&
-                 (uint64_t)st.st_size <= ((emu->flash_files[i].size + 0xFFFu) & ~0xFFFu);
+    bool reuse = i < emu->flash_file_count && st.size <= ((emu->flash_files[i].size + 0xFFFu) & ~0xFFFu);
     if (reuse) /* changed but still fits: same place */
         off = emu->flash_files[i].offset;
-    else if (off + (uint64_t)st.st_size + 0x1000 > ADDIN_PHYS) /* no room before the add-in */
+    else if (off + st.size + 0x1000 > ADDIN_PHYS) /* no room before the add-in */
         return -1;
     if (i == emu->flash_file_count) {
         if (i == (int)(sizeof emu->flash_files / sizeof emu->flash_files[0]))
@@ -102,7 +115,7 @@ static int copy_to_flash(Emu *emu, const char *path, FILE *f)
     }
     long pos = ftell(f);
     fseek(f, 0, SEEK_SET);
-    size_t n = fread(emu->rom + off, 1, (size_t)st.st_size, f);
+    size_t n = fread(emu->rom + off, 1, (size_t)st.size, f);
     fseek(f, pos, SEEK_SET);
     /* The rest of the last cluster reads as zeros, like Bfile_ReadFile_OS
      * past the end of the file. */
@@ -111,7 +124,7 @@ static int copy_to_flash(Emu *emu, const char *path, FILE *f)
     snprintf(emu->flash_files[i].path, sizeof emu->flash_files[i].path, "%s", path);
     emu->flash_files[i].offset = off;
     emu->flash_files[i].size = (uint32_t)n;
-    emu->flash_files[i].mtime = (int64_t)st.st_mtime;
+    emu->flash_files[i].mtime = st.mtime;
     if (!reuse)
         emu->flash_next = end;
     return i;
@@ -127,11 +140,11 @@ static void flash_forget(Emu *emu, const char *path)
 }
 
 /* The flash copy of a host file, if there is an up-to-date one: -1 if not. */
-static int flash_index(Emu *emu, const char *path, const struct stat *st)
+static int flash_index(Emu *emu, const char *path, const HostStat *st)
 {
     for (int i = 0; i < emu->flash_file_count; i++)
-        if (!strcmp(emu->flash_files[i].path, path) && emu->flash_files[i].size == (uint32_t)st->st_size &&
-            emu->flash_files[i].mtime == (int64_t)st->st_mtime)
+        if (!strcmp(emu->flash_files[i].path, path) && emu->flash_files[i].size == (uint32_t)st->size &&
+            emu->flash_files[i].mtime == st->mtime)
             return i;
     return -1;
 }
@@ -161,7 +174,7 @@ SC(sc_bfile_open)
     char path[700];
     if (!host_path(emu, a[0], path, sizeof path))
         return (uint32_t)ERR_NOT_FOUND;
-    FILE *f = fopen(path, (a[1] & 3) == MODE_READ ? "rb" : "r+b");
+    FILE *f = host_fopen(path, (a[1] & 3) == MODE_READ ? "rb" : "r+b");
     if (!f)
         return (uint32_t)ERR_NOT_FOUND;
     int flash = copy_to_flash(emu, path, f);
@@ -209,6 +222,9 @@ SC(sc_bfile_write)
     FILE *f = handle_file(emu, a[0]);
     if (!f)
         return (uint32_t)ERR_OTHER;
+    /* C wants a seek between reading and writing a file (the Windows runtime
+     * insists) */
+    fseek(f, 0, SEEK_CUR);
     uint32_t n = 0;
     for (; n < a[2]; n++)
         if (fputc(mem_read8(&emu->mem, a[1] + n), f) == EOF)
@@ -227,13 +243,13 @@ SC(sc_bfile_create)
     if (!host_path(emu, a[0], path, sizeof path))
         return (uint32_t)ERR_OTHER;
     make_parents(path);
-    struct stat st;
-    if (stat(path, &st) == 0)
+    HostStat st;
+    if (host_stat(path, &st))
         return (uint32_t)ERR_ALREADY_EXISTS;
     flash_forget(emu, path);
     if (a[1] == CREATE_FOLDER)
-        return mkdir(path, 0755) == 0 ? 0 : (uint32_t)ERR_OTHER;
-    FILE *f = fopen(path, "wb");
+        return host_mkdir(path) ? 0 : (uint32_t)ERR_OTHER;
+    FILE *f = host_fopen(path, "wb");
     if (!f)
         return (uint32_t)ERR_OTHER;
     uint32_t size = a[2] ? mem_read32(&emu->mem, a[2]) : 0;
@@ -270,7 +286,7 @@ SC(sc_bfile_rename)
     make_parents(to);
     flash_forget(emu, from);
     flash_forget(emu, to);
-    if (rename(from, to) == 0)
+    if (host_rename(from, to))
         return 0;
     return errno == ENOENT ? (uint32_t)ERR_NOT_FOUND : (uint32_t)ERR_OTHER;
 }
@@ -296,7 +312,7 @@ SC(sc_bfile_delete)
     if (!host_path(emu, a[0], path, sizeof path))
         return (uint32_t)ERR_NOT_FOUND;
     flash_forget(emu, path);
-    if (remove(path) == 0)
+    if (host_remove(path))
         return 0;
     return errno == ENOENT ? (uint32_t)ERR_NOT_FOUND : (uint32_t)ERR_OTHER;
 }
@@ -305,10 +321,10 @@ SC(sc_bfile_delete)
 SC(sc_bfile_size)
 {
     FILE *f = handle_file(emu, a[0]);
-    struct stat st;
-    if (!f || fstat(fileno(f), &st) != 0)
+    HostStat st;
+    if (!f || !host_fstat(f, &st))
         return (uint32_t)ERR_OTHER;
-    return (uint32_t)st.st_size;
+    return (uint32_t)st.size;
 }
 
 /* Bfile_NameToStr_ncpy(char *dest, const unsigned short *source, n): the
@@ -381,21 +397,21 @@ SC(sc_bfile_match_mask)
 static uint64_t used_bytes(const char *dir)
 {
     uint64_t total = 0;
-    DIR *d = opendir(dir);
+    HostDir *d = host_opendir(dir);
     if (!d)
         return 0;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+    const char *name;
+    while ((name = host_readdir(d))) {
+        if (!strcmp(name, ".") || !strcmp(name, ".."))
             continue;
         char path[1024];
-        struct stat st;
-        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
-        if (stat(path, &st) != 0)
+        HostStat st;
+        snprintf(path, sizeof path, "%s/%s", dir, name);
+        if (!host_stat(path, &st))
             continue;
-        total += S_ISDIR(st.st_mode) ? used_bytes(path) : (uint64_t)st.st_size;
+        total += st.dir ? used_bytes(path) : st.size;
     }
-    closedir(d);
+    host_closedir(d);
     return total;
 }
 
@@ -448,13 +464,13 @@ static int entry_order(const void *x, const void *y)
 {
     const char *p = *(char *const *)x, *q = *(char *const *)y;
     char a1[1024], b1[1024];
-    struct stat sa, sb;
+    HostStat sa, sb;
     snprintf(a1, sizeof a1, "%s/%s", sort_dir, p);
     snprintf(b1, sizeof b1, "%s/%s", sort_dir, q);
-    bool da = stat(a1, &sa) == 0 && S_ISDIR(sa.st_mode), db = stat(b1, &sb) == 0 && S_ISDIR(sb.st_mode);
+    bool da = host_stat(a1, &sa) && sa.dir, db = host_stat(b1, &sb) && sb.dir;
     if (da != db)
         return da ? -1 : 1;
-    return strcasecmp(p, q);
+    return host_strcasecmp(p, q);
 }
 
 /* The next match of search h into foundfile (16-bit name) and fileinfo
@@ -468,8 +484,8 @@ static uint32_t find_report(Emu *emu, int h, uint32_t found, uint32_t info)
     const char *name = emu->finds[h].names[id];
     char path[1024];
     snprintf(path, sizeof path, "%s/%s", emu->finds[h].dir, name);
-    struct stat st;
-    bool dir = stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    HostStat st = {0};
+    bool dir = host_stat(path, &st) && st.dir;
     if (found) {
         size_t i = 0;
         for (; name[i]; i++)
@@ -477,7 +493,7 @@ static uint32_t find_report(Emu *emu, int h, uint32_t found, uint32_t info)
         mem_write16(mem, found + 2 * (uint32_t)i, 0);
     }
     if (info) {
-        uint32_t size = dir ? 0 : (uint32_t)st.st_size;
+        uint32_t size = dir ? 0 : (uint32_t)st.size;
         int flash = dir ? -1 : flash_index(emu, path, &st);
         mem_write16(mem, info, (uint16_t)id);
         mem_write16(mem, info + 2, dir ? 0 : 1); /* BFile_Type_Directory / _File */
@@ -521,12 +537,12 @@ SC(sc_bfile_find_first)
     if (a[1])
         mem_write32(&emu->mem, a[1], (uint32_t)h);
 
-    DIR *d = opendir(emu->finds[h].dir);
+    HostDir *d = host_opendir(emu->finds[h].dir);
     if (d) {
-        struct dirent *e;
+        const char *name;
         int cap = 0;
-        while ((e = readdir(d))) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !match_mask(mask, e->d_name))
+        while ((name = host_readdir(d))) {
+            if (!strcmp(name, ".") || !strcmp(name, "..") || !match_mask(mask, name))
                 continue;
             if (emu->finds[h].count == cap) {
                 cap = cap ? 2 * cap : 16;
@@ -535,12 +551,12 @@ SC(sc_bfile_find_first)
                     break;
                 emu->finds[h].names = grown;
             }
-            char *copy = strdup(e->d_name);
+            char *copy = host_strdup(name);
             if (!copy)
                 break;
             emu->finds[h].names[emu->finds[h].count++] = copy;
         }
-        closedir(d);
+        host_closedir(d);
         sort_dir = emu->finds[h].dir;
         if (emu->finds[h].count)
             qsort(emu->finds[h].names, (size_t)emu->finds[h].count, sizeof(char *), entry_order);

@@ -2,26 +2,31 @@
  * calculator's storage memory, which the calculator shows as a USB drive
  * (on the calculator: plug the cable, choose "USB Flash" / F1). The drive
  * is recognised by its @MainMem folder; the folder dialog starts there.
- * Every step is logged on the terminal ("copy to calculator: ..."). */
+ * Every step is logged on the terminal ("copy to calculator: ...").
+ * Finding the drive, writing to it and ejecting it are at the end of this
+ * file for Linux and macOS, and in send_addin_win32.c for Windows. */
 #define _GNU_SOURCE /* sync_file_range */
-#include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
+#endif
 
+#include "host.h"
+#include "send_addin.h"
 #include "view.h"
 
 static char chosen[1024];
 static SDL_AtomicInt chosen_ready;
 
-static void LOG(const char *fmt, ...)
+void send_log(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -32,25 +37,180 @@ static void LOG(const char *fmt, ...)
 }
 
 /* A calculator's storage memory has an @MainMem folder at its root. */
-static bool looks_like_calculator(const char *dir)
+bool send_looks_like_calculator(const char *dir)
 {
-    DIR *d = opendir(dir);
+    HostDir *d = host_opendir(dir);
     if (!d) {
         LOG("  can't list %s: %s", dir, strerror(errno));
         return false;
     }
     bool found = false;
-    struct dirent *e;
-    while (!found && (e = readdir(d)))
-        found = !strcasecmp(e->d_name, "@MainMem");
-    closedir(d);
+    const char *name;
+    while (!found && (name = host_readdir(d)))
+        found = !host_strcasecmp(name, "@MainMem");
+    host_closedir(d);
     LOG("  %s: %s", dir, found ? "has @MainMem, a calculator" : "no @MainMem");
     return found;
 }
 
+/* Yes/No question; true for Yes. */
+static bool ask(const char *title, const char *text)
+{
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Copy"},
+    };
+    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, view_window, title, text, 2, buttons, NULL};
+    int pressed = 0;
+    bool shown = SDL_ShowMessageBox(&box, &pressed);
+    if (!shown)
+        LOG("question \"%s\" could not be shown: %s", title, SDL_GetError());
+    LOG("question \"%s\": %s", title, shown && pressed == 1 ? "Copy" : "Cancel");
+    return shown && pressed == 1;
+}
+
+static void show_message(SDL_MessageBoxFlags kind, const char *title, const char *text)
+{
+    LOG("%s: %s", title, text);
+    SDL_ShowSimpleMessageBox(kind, title, text, view_window);
+}
+
+static void SDLCALL folder_done(void *user, const char *const *files, int filter)
+{
+    (void)user; (void)filter;
+    /* NULL: no dialog available; no entry or an empty one (some dialog
+     * backends): cancelled */
+    if (!files) {
+        LOG("folder dialog failed: %s", SDL_GetError());
+        return;
+    }
+    if (!files[0] || !files[0][0]) {
+        LOG("folder dialog cancelled");
+        return;
+    }
+    LOG("folder dialog chose %s", files[0]);
+    snprintf(chosen, sizeof chosen, "%s", files[0]);
+    SDL_SetAtomicInt(&chosen_ready, 1);
+}
+
+void send_addin_start(void)
+{
+    LOG("start (add-in: %s)", view_have_app && view_app_path[0] ? view_app_path : "none");
+    if (!view_have_app || !view_app_path[0]) {
+        view_flash_status("Open an add-in first");
+        return;
+    }
+    char start[1100];
+    bool found = send_find_calculator(start, sizeof start);
+    if (found)
+        view_flash_status("Calculator found: choose its drive and press Open");
+    else
+        view_flash_status("Plug the calculator in (USB Flash, F1), then choose its drive");
+    LOG("opening the folder dialog at %s", found ? start : "(default)");
+    SDL_ShowOpenFolderDialog(folder_done, NULL, view_window, found ? start : NULL, false);
+}
+
+static void send_to(const char *dir)
+{
+    LOG("copying %s to %s", view_app_path, dir);
+    HostStat dir_st;
+    if (!host_stat(dir, &dir_st)) {
+        LOG("%s: %s; nothing done", dir, strerror(errno));
+        return;
+    }
+    if (!dir_st.dir) {
+        LOG("%s is not a folder; nothing done", dir);
+        return;
+    }
+    const char *base = host_basename(view_app_path);
+    char dst[2200], text[5000];
+    host_join(dst, sizeof dst, dir, base);
+    LOG("target %s", dst);
+
+    bool calculator = send_looks_like_calculator(dir);
+    if (!calculator) {
+        snprintf(text, sizeof text,
+                 "%s doesn't look like a calculator's storage memory (it has no @MainMem folder).\n\n"
+                 "Copy %s there anyway?", dir, base);
+        if (!ask("Not a calculator?", text))
+            return;
+    }
+    HostStat src_st, dst_st = {0};
+    if (!host_stat(view_app_path, &src_st)) {
+        snprintf(text, sizeof text, "Can't read %s: %s", view_app_path, strerror(errno));
+        show_message(SDL_MESSAGEBOX_ERROR, "Copy failed", text);
+        return;
+    }
+    LOG("source is %lld bytes", (long long)src_st.size);
+    bool exists = host_stat(dst, &dst_st);
+    if (exists) {
+        LOG("the calculator already has %s (%lld bytes)", base, (long long)dst_st.size);
+        snprintf(text, sizeof text, "The calculator already has %s (%lld bytes).\n\nReplace it with this one (%lld bytes)?",
+                 base, (long long)dst_st.size, (long long)src_st.size);
+        if (!ask("Replace the add-in?", text))
+            return;
+    }
+    unsigned long long avail;
+    if (send_free_space(dir, &avail)) {
+        unsigned long long need = src_st.size - (exists ? dst_st.size : 0);
+        if (src_st.size > (exists ? dst_st.size : 0) && avail < need) {
+            snprintf(text, sizeof text, "Not enough room on the calculator: %s needs %lld bytes, %llu are free.",
+                     base, (long long)src_st.size, avail);
+            show_message(SDL_MESSAGEBOX_ERROR, "Copy failed", text);
+            return;
+        }
+    }
+    view_flash_status("Copying to the calculator...");
+    view_redraw();
+    char err[5000];
+    if (!send_copy_file(view_app_path, dst, err, sizeof err)) {
+        show_message(SDL_MESSAGEBOX_ERROR, "Copy failed", err);
+        return;
+    }
+    if (!calculator) { /* a folder chosen anyway: nothing to eject */
+        snprintf(text, sizeof text, "%s was copied to %s.", base, dir);
+        show_message(SDL_MESSAGEBOX_INFORMATION, "Add-in copied", text);
+        view_flash_status("Add-in copied");
+        return;
+    }
+    view_flash_status("Ejecting the calculator...");
+    view_redraw();
+    char reason[2400] = "";
+    if (send_eject_drive(dir, reason, sizeof reason)) {
+        snprintf(text, sizeof text,
+                 "%s was copied to the calculator and the drive was ejected.\n\n"
+                 "You can unplug the cable; the calculator updates its storage, then the add-in "
+                 "appears in the main menu.",
+                 base);
+        show_message(SDL_MESSAGEBOX_INFORMATION, "Add-in copied", text);
+        view_flash_status("Add-in copied, calculator ejected");
+    } else {
+        snprintf(text, sizeof text,
+                 "%s was copied to the calculator (%s), but the drive could not be ejected:\n%s\n\n"
+                 "Eject it from the file manager before unplugging the cable.",
+                 base, dir, reason);
+        show_message(SDL_MESSAGEBOX_WARNING, "Add-in copied", text);
+        view_flash_status("Add-in copied; eject the calculator before unplugging");
+    }
+}
+
+void send_addin_poll(void)
+{
+    if (SDL_GetAtomicInt(&chosen_ready)) {
+        SDL_SetAtomicInt(&chosen_ready, 0);
+        send_to(chosen);
+    }
+}
+
+/*---------------------------------------------------------------------------
+ * Linux and macOS (Windows: send_addin_win32.c)
+ *-------------------------------------------------------------------------*/
+
+#ifndef _WIN32
+
 /* A mounted calculator, if there is one: drives under /media/$USER,
  * /run/media/$USER (Linux) and /Volumes (macOS). */
-static bool find_calculator(char *out, size_t cap)
+bool send_find_calculator(char *out, size_t cap)
 {
     const char *user = getenv("USER");
     char bases[3][256];
@@ -70,7 +230,7 @@ static bool find_calculator(char *out, size_t cap)
                 continue;
             char path[1100];
             snprintf(path, sizeof path, "%s/%s", bases[i], e->d_name);
-            if (looks_like_calculator(path)) {
+            if (send_looks_like_calculator(path)) {
                 snprintf(out, cap, "%s", path);
                 closedir(d);
                 return true;
@@ -80,28 +240,6 @@ static bool find_calculator(char *out, size_t cap)
     }
     LOG("  no calculator found");
     return false;
-}
-
-/* Yes/No question; true for Yes. */
-static bool ask(const char *title, const char *text)
-{
-    const SDL_MessageBoxButtonData buttons[] = {
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
-        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Copy"},
-    };
-    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, view_window, title, text, 2, buttons, NULL};
-    int pressed = 0;
-    bool shown = SDL_ShowMessageBox(&box, &pressed);
-    if (!shown)
-        LOG("question \"%s\" could not be shown: %s", title, SDL_GetError());
-    LOG("question \"%s\": %s", title, shown && pressed == 1 ? "Copy" : "Cancel");
-    return shown && pressed == 1;
-}
-
-static void tell(SDL_MessageBoxFlags kind, const char *title, const char *text)
-{
-    LOG("%s: %s", title, text);
-    SDL_ShowSimpleMessageBox(kind, title, text, view_window);
 }
 
 /* The calculator's USB storage fails any transfer over 4 kB (8 sectors),
@@ -137,7 +275,7 @@ static bool write_all(int fd, const char *buf, size_t n)
 
 /* Copies src to dst through dst.part, synced to the device, then renamed:
  * an interrupted copy doesn't leave a broken add-in on the calculator. */
-static bool copy_file(const char *src, const char *dst, char *err, size_t cap)
+bool send_copy_file(const char *src, const char *dst, char *err, size_t cap)
 {
     char part[2300];
     snprintf(part, sizeof part, "%s.part", dst);
@@ -249,6 +387,19 @@ static bool copy_file(const char *src, const char *dst, char *err, size_t cap)
     return true;
 }
 
+bool send_free_space(const char *dir, unsigned long long *avail)
+{
+    struct statvfs fs;
+    if (statvfs(dir, &fs) != 0) {
+        LOG("can't get the free space: %s (going on)", strerror(errno));
+        return false;
+    }
+    *avail = (unsigned long long)fs.f_bavail * fs.f_frsize;
+    LOG("free space %llu bytes, read-only: %s, longest name: %lu", *avail,
+        fs.f_flag & ST_RDONLY ? "yes" : "no", (unsigned long)fs.f_namemax);
+    return true;
+}
+
 /* Runs a command, logging it and its output. True if it exited with 0. */
 static bool run_command(const char *const *argv, char *output, size_t cap)
 {
@@ -284,6 +435,7 @@ static bool run_command(const char *const *argv, char *output, size_t cap)
     return code == 0;
 }
 
+#ifndef __APPLE__
 /* The device mounted at dir, from /proc/mounts (Linux). */
 static bool mount_device(const char *dir, char *dev, size_t cap)
 {
@@ -316,10 +468,11 @@ static bool mount_device(const char *dir, char *dev, size_t cap)
     fclose(f);
     return found;
 }
+#endif
 
 /* Ejects the drive mounted at dir, so the cable can be unplugged and the
  * calculator leaves USB mode. Returns false with why in reason. */
-static bool eject_drive(const char *dir, char *reason, size_t cap)
+bool send_eject_drive(const char *dir, char *reason, size_t cap)
 {
     char out[1024];
     LOG("ejecting %s", dir);
@@ -357,135 +510,4 @@ static bool eject_drive(const char *dir, char *reason, size_t cap)
 #endif
 }
 
-static void SDLCALL folder_done(void *user, const char *const *files, int filter)
-{
-    (void)user; (void)filter;
-    /* NULL: no dialog available; no entry or an empty one (some dialog
-     * backends): cancelled */
-    if (!files) {
-        LOG("folder dialog failed: %s", SDL_GetError());
-        return;
-    }
-    if (!files[0] || !files[0][0]) {
-        LOG("folder dialog cancelled");
-        return;
-    }
-    LOG("folder dialog chose %s", files[0]);
-    snprintf(chosen, sizeof chosen, "%s", files[0]);
-    SDL_SetAtomicInt(&chosen_ready, 1);
-}
-
-void send_addin_start(void)
-{
-    LOG("start (add-in: %s)", view_have_app && view_app_path[0] ? view_app_path : "none");
-    if (!view_have_app || !view_app_path[0]) {
-        view_flash_status("Open an add-in first");
-        return;
-    }
-    char start[1100];
-    bool found = find_calculator(start, sizeof start);
-    if (found)
-        view_flash_status("Calculator found: choose its drive and press Open");
-    else
-        view_flash_status("Plug the calculator in (USB Flash, F1), then choose its drive");
-    LOG("opening the folder dialog at %s", found ? start : "(default)");
-    SDL_ShowOpenFolderDialog(folder_done, NULL, view_window, found ? start : NULL, false);
-}
-
-static void send_to(const char *dir)
-{
-    LOG("copying %s to %s", view_app_path, dir);
-    struct stat dir_st;
-    if (stat(dir, &dir_st) != 0) {
-        LOG("%s: %s; nothing done", dir, strerror(errno));
-        return;
-    }
-    if (!S_ISDIR(dir_st.st_mode)) {
-        LOG("%s is not a folder; nothing done", dir);
-        return;
-    }
-    const char *base = strrchr(view_app_path, '/');
-    base = base ? base + 1 : view_app_path;
-    char dst[2200], text[5000];
-    snprintf(dst, sizeof dst, "%s/%s", dir, base);
-    LOG("target %s", dst);
-
-    bool calculator = looks_like_calculator(dir);
-    if (!calculator) {
-        snprintf(text, sizeof text,
-                 "%s doesn't look like a calculator's storage memory (it has no @MainMem folder).\n\n"
-                 "Copy %s there anyway?", dir, base);
-        if (!ask("Not a calculator?", text))
-            return;
-    }
-    struct stat src_st, dst_st;
-    if (stat(view_app_path, &src_st) != 0) {
-        snprintf(text, sizeof text, "Can't read %s: %s", view_app_path, strerror(errno));
-        tell(SDL_MESSAGEBOX_ERROR, "Copy failed", text);
-        return;
-    }
-    LOG("source is %lld bytes", (long long)src_st.st_size);
-    bool exists = stat(dst, &dst_st) == 0;
-    if (exists) {
-        LOG("the calculator already has %s (%lld bytes)", base, (long long)dst_st.st_size);
-        snprintf(text, sizeof text, "The calculator already has %s (%lld bytes).\n\nReplace it with this one (%lld bytes)?",
-                 base, (long long)dst_st.st_size, (long long)src_st.st_size);
-        if (!ask("Replace the add-in?", text))
-            return;
-    }
-    struct statvfs fs;
-    if (statvfs(dir, &fs) == 0) {
-        unsigned long long avail = (unsigned long long)fs.f_bavail * fs.f_frsize;
-        unsigned long long need = (unsigned long long)src_st.st_size - (exists ? (unsigned long long)dst_st.st_size : 0);
-        LOG("free space %llu bytes, read-only: %s, longest name: %lu", avail,
-            fs.f_flag & ST_RDONLY ? "yes" : "no", (unsigned long)fs.f_namemax);
-        if (src_st.st_size > (exists ? dst_st.st_size : 0) && avail < need) {
-            snprintf(text, sizeof text, "Not enough room on the calculator: %s needs %lld bytes, %llu are free.",
-                     base, (long long)src_st.st_size, avail);
-            tell(SDL_MESSAGEBOX_ERROR, "Copy failed", text);
-            return;
-        }
-    } else {
-        LOG("can't get the free space: %s (going on)", strerror(errno));
-    }
-    view_flash_status("Copying to the calculator...");
-    view_redraw();
-    char err[5000];
-    if (!copy_file(view_app_path, dst, err, sizeof err)) {
-        tell(SDL_MESSAGEBOX_ERROR, "Copy failed", err);
-        return;
-    }
-    if (!calculator) { /* a folder chosen anyway: nothing to eject */
-        snprintf(text, sizeof text, "%s was copied to %s.", base, dir);
-        tell(SDL_MESSAGEBOX_INFORMATION, "Add-in copied", text);
-        view_flash_status("Add-in copied");
-        return;
-    }
-    view_flash_status("Ejecting the calculator...");
-    view_redraw();
-    char reason[2400] = "";
-    if (eject_drive(dir, reason, sizeof reason)) {
-        snprintf(text, sizeof text,
-                 "%s was copied to the calculator and the drive was ejected.\n\n"
-                 "You can unplug the cable; the calculator updates its storage, then the add-in "
-                 "appears in the main menu.",
-                 base);
-        tell(SDL_MESSAGEBOX_INFORMATION, "Add-in copied", text);
-        view_flash_status("Add-in copied, calculator ejected");
-    } else {
-        snprintf(text, sizeof text,
-                 "%s was copied to the calculator (%s), but the drive could not be ejected:\n%s\n\n"
-                 "Eject it from the file manager before unplugging the cable.",
-                 base, dir, reason);
-        tell(SDL_MESSAGEBOX_WARNING, "Add-in copied", text);
-        view_flash_status("Add-in copied; eject the calculator before unplugging");
-    }
-}
-
-void send_addin_poll(void)
-{
-    if (SDL_GetAtomicInt(&chosen_ready)) {
-        SDL_SetAtomicInt(&chosen_ready, 0);
-        send_to(chosen);
-    }
-}
+#endif /* !_WIN32 */

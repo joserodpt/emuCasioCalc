@@ -1,0 +1,126 @@
+# Builds and tests the emulator on Windows, with Visual Studio and with
+# MinGW-w64 (MSYS2), and keeps the programs as downloadable artifacts.
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  msvc:
+    name: Visual Studio (x64)
+    runs-on: windows-latest
+    env:
+      SDL_VERSION: "3.4.20"
+      SDL_SHA256: "1ec3009655ee37b1f73e52b3b120acc5afd8abaf9532f3303b1bf1dfe91b5969"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get SDL3
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "SDL3.zip"
+          Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-$env:SDL_VERSION/SDL3-devel-$env:SDL_VERSION-VC.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:SDL_SHA256) { throw "the SDL3 download doesn't match its checksum" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $prefix = (Join-Path $env:RUNNER_TEMP "SDL3-$env:SDL_VERSION").Replace('\', '/')
+          "CMAKE_PREFIX_PATH=$prefix" >> $env:GITHUB_ENV
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config RelWithDebInfo --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
+
+      - name: Try run.ps1 and --install-desktop
+        shell: pwsh
+        run: |
+          .\run.ps1 --headless --keys EXE,EXIT build\hello.g3a
+          if ($LASTEXITCODE -ne 0) { throw "run.ps1 exited with $LASTEXITCODE" }
+          .\build\RelWithDebInfo\emucasiocalc.exe --install-desktop
+          if ($LASTEXITCODE -ne 0) { throw "--install-desktop exited with $LASTEXITCODE" }
+          $link = Join-Path ([Environment]::GetFolderPath("Programs")) "emuCasioCalc.lnk"
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+          if (-not $target.EndsWith("emucasiocalcw.exe")) { throw "the shortcut runs '$target'" }
+          # the windowed program, with its output redirected
+          $p = Start-Process -Wait -PassThru .\build\RelWithDebInfo\emucasiocalcw.exe -ArgumentList "--headless", "--keys", "EXE,EXIT", "build\hello.g3a" -RedirectStandardOutput windowed.log
+          Get-Content windowed.log
+          if ($p.ExitCode -ne 0) { throw "emucasiocalcw.exe exited with $($p.ExitCode)" }
+
+      - name: Collect the programs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist, dist\licences | Out-Null
+          Copy-Item build\RelWithDebInfo\*.exe, build\RelWithDebInfo\*.dll dist
+          Remove-Item dist\test_*.exe
+          Copy-Item LICENSE, README.md dist
+          Copy-Item assets\fonts\LICENSE-*.txt dist\licences
+          Copy-Item (Join-Path $env:CMAKE_PREFIX_PATH "LICENSE.txt") dist\licences\LICENSE-SDL3.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: emuCasioCalc-windows-x64
+          path: dist
+          if-no-files-found: error
+
+  mingw:
+    name: MinGW-w64 (UCRT64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: git
+          pacboy: >-
+            gcc:p
+            cmake:p
+            ninja:p
+            python:p
+            sdl3:p
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      # Without MSYS2 on the PATH, as when started from Explorer: every DLL
+      # needed has to be beside the program.
+      - name: Run outside MSYS2
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Set-Location build
+          $p = Start-Process -Wait -PassThru .\emucasiocalc.exe -ArgumentList "--headless", "--keys", "EXE,EXIT", "hello.g3a" -RedirectStandardOutput outside.log
+          Get-Content outside.log
+          if ($p.ExitCode -ne 0) { throw "exited with $($p.ExitCode)" }
+
+      - name: Collect the programs
+        run: |
+          mkdir -p dist/licences
+          cp build/*.exe build/*.dll LICENSE README.md dist/
+          rm dist/test_*.exe
+          cp assets/fonts/LICENSE-*.txt dist/licences/
+          cp -r /ucrt64/share/licenses/SDL3 /ucrt64/share/licenses/libiconv dist/licences/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: emuCasioCalc-windows-x64-mingw
+          path: dist
+          if-no-files-found: error
